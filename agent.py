@@ -1,17 +1,26 @@
 import os
 from openai import OpenAI
 from dotenv import load_dotenv
+import streamlit as st
+from streamlit.errors import StreamlitSecretNotFoundError
 
 load_dotenv()
 
 #read API key
 #setup AI client connection
 def initialize_client():
-    # Read the API key from the environment variable
     api_key = os.getenv("OPENAI_API_KEY")
-    
+
     if not api_key:
-        raise ValueError("API key not found. Please set the OPENAI_API_KEY environment variable.")
+        try:
+            api_key = st.secrets["OPENAI_API_KEY"]
+        except (KeyError, StreamlitSecretNotFoundError):
+            api_key = None
+
+    if not api_key:
+        raise ValueError(
+            "API key not found. Set OPENAI_API_KEY in the environment or Streamlit secrets."
+        )
     
     # Initialize the OpenAI client with the API key
     client = OpenAI(api_key=api_key)
