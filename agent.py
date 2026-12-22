@@ -25,7 +25,8 @@ def initialize_client():
 #input: school name, course title, and course number
 def build_search_prompt(school_name, course_title, course_number):
     prompt = f"""
-    You are an AI agent tasked with searching official .edu catalogs for course information.
+    Find course information by searching the web, prioritizing the school's official
+    website and course catalog.
     Please find course "{course_number}: {course_title}" at the school named "{school_name}".
     Provide the following details if available:
     - Course Description
@@ -33,8 +34,9 @@ def build_search_prompt(school_name, course_title, course_number):
     - Credits
     - Instructor Name
     - Schedule (Days and Times)
-    
-    If the course is not found, please indicate that as well.
+
+    Do not guess or invent information. If a detail or course cannot be verified,
+    say it was not found. Note when instructor or schedule information is term-specific.
     """
     return prompt.strip()
 
@@ -45,6 +47,30 @@ def fetch_course_credits(school_name, course_title, course_number):
     response = client.interactions.create(
         model="gemini-helium",
         input=prompt,
+        tools=[{"type": "google_search"}],
     )
 
-    return response.output_text
+    answer = response.output_text or ""
+    citations = []
+    seen_urls = set()
+
+    for step in response.steps or []:
+        if step.type != "model_output":
+            continue
+        for content in step.content or []:
+            if content.type != "text":
+                continue
+            for annotation in content.annotations or []:
+                if annotation.type != "url_citation" or not annotation.url:
+                    continue
+                if annotation.url in seen_urls:
+                    continue
+                seen_urls.add(annotation.url)
+                citations.append(
+                    f"- [{annotation.title or annotation.url}]({annotation.url})"
+                )
+
+    if citations:
+        answer += "\n\n**Sources**\n" + "\n".join(citations)
+
+    return answer
