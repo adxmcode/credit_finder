@@ -27,10 +27,14 @@ def render_ui():
         if error_message:
             st.error(error_message)
         else:
-            # Call the function to fetch course credits
-            result = fetch_course_credits(school_name, course_title, course_number)
+            with st.spinner("Searching with Gemini..."):
+                result = fetch_course_credits(school_name, course_title, course_number)
+
             st.subheader("Search Results:")
-            st.write(result)
+            if result and result.strip():
+                st.write(result)
+            else:
+                st.warning("Gemini returned an empty response. Please try again.")
     
     st.markdown("<small>Disclaimer: This tool is for informational purposes only. Always verify course information with the official school catalog.</small>", unsafe_allow_html=True)
 
