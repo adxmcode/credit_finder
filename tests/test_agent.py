@@ -1,127 +1,113 @@
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import agent
+from app import validate_inputs
 
 
-class CourseLookupTests(unittest.TestCase):
-    def test_extracts_credit_values_near_course_code(self):
-        text = (
-            "ENG 101 English Composition. Prerequisite: placement. "
-            "Credits: 3 credit hours. ENG 102 has 4 credits."
+class CourseCatalogSearchTests(unittest.TestCase):
+    def test_only_school_and_subject_are_required(self):
+        self.assertIsNone(validate_inputs("Arizona State University", "ENG"))
+        self.assertEqual(validate_inputs("", "ENG"), "School name is required.")
+        self.assertEqual(
+            validate_inputs("Arizona State University", ""),
+            "Course subject or prefix is required.",
         )
 
-        credits = agent._extract_credits_near_course(text, "ENG", "101")
-
-        self.assertEqual(credits, ["3"])
-
-    def test_extracts_plain_credit_value_from_catalog_table(self):
-        soup = agent.BeautifulSoup(
-            """
-            <table>
-              <tr><th>Course</th><th>Title</th><th>Credits</th></tr>
-              <tr><td>ENG 101</td><td>English Composition</td><td>3.00</td></tr>
-            </table>
-            """,
-            "html.parser",
-        )
-
-        credits = agent._extract_credits_from_tables(soup, "ENG", "101")
-
-        self.assertEqual(credits, ["3.00"])
-
-    def test_uses_search_snippet_when_page_has_no_credit_value(self):
-        response = SimpleNamespace(
-            headers={"content-type": "text/html"},
-            text="<title>Course catalog</title><p>ENG 101 Composition</p>",
-            raise_for_status=Mock(),
-        )
-
-        with patch.object(agent.requests, "get", return_value=response):
-            source = agent._fetch_source(
+    def test_accepts_http_search_result_urls_and_skips_invalid_urls(self):
+        self.assertEqual(
+            agent._search_result_url(
                 {
-                    "title": "Yavapai course catalog",
-                    "href": "https://catalog.yc.edu/courses/eng-101",
-                    "body": "ENG 101 English Composition, 3 credit hours",
-                },
-                "ENG",
-                "101",
+                    "href": "javascript:void(0)",
+                    "url": "https://catalog.asu.edu/",
+                }
+            ),
+            "https://catalog.asu.edu/",
+        )
+        self.assertEqual(
+            agent._search_result_url({"href": "javascript:void(0)"}),
+            "",
+        )
+
+    def test_matches_school_domain_acronym(self):
+        self.assertTrue(
+            agent._school_identity_matches(
+                "Arizona State University",
+                "https://catalog.asu.edu/courses",
             )
+        )
+        self.assertFalse(
+            agent._school_identity_matches(
+                "Arizona State University",
+                "https://another-college.edu/catalog",
+                "Course Catalog",
+            )
+        )
 
-        self.assertEqual(source["credits"], ["3"])
-        self.assertEqual(source["credit_source"], "search-result snippet")
-
-    def test_lookup_fetches_catalog_and_caches_result(self):
+    def test_search_filters_unmatched_schools_and_caches_links(self):
         with tempfile.TemporaryDirectory() as temp_dir:
-            cache_path = Path(temp_dir) / "catalog.sqlite3"
             search = Mock()
             search.text.return_value = [
                 {
-                    "title": "Yavapai College Catalog 2025-2026",
-                    "href": "https://catalog.yc.edu/courses/eng-101",
-                    "body": "ENG 101 English Composition credits",
-                }
+                    "title": "ASU Academic Catalog",
+                    "href": "https://catalog.asu.edu/",
+                    "body": "Arizona State University academic catalog",
+                },
+                {
+                    "title": "ENG courses at ASU",
+                    "href": "https://catalog.asu.edu/courses/eng",
+                    "body": "Arizona State University ENG courses",
+                },
+                {
+                    "title": "Unrelated ENG catalog",
+                    "href": "https://other-college.edu/eng",
+                    "body": "English courses",
+                },
+                {
+                    "title": "Invalid result",
+                    "href": "javascript:void(0)",
+                    "body": "",
+                },
             ]
-            response = SimpleNamespace(
-                headers={"content-type": "text/html"},
-                text=(
-                    "<title>Yavapai College Catalog 2025-2026</title>"
-                    "<h1>ENG 101 English Composition</h1>"
-                    "<p>Credits: 3 credit hours</p>"
-                ),
-                raise_for_status=Mock(),
-            )
 
             with (
-                patch.object(agent, "_cache_path", return_value=cache_path),
+                patch.object(
+                    agent, "_cache_path", return_value=Path(temp_dir) / "cache.sqlite3"
+                ),
                 patch.object(agent, "DDGS", return_value=search) as ddgs_factory,
-                patch.object(agent.requests, "get", return_value=response) as get,
             ):
-                first_result = agent.fetch_course_credits(
-                    "Yavapai College", "ENG", "101", "2025-2026"
+                first_result = agent.find_course_catalogs(
+                    "Arizona State University", "ENG"
                 )
-                second_result = agent.fetch_course_credits(
-                    "yavapai college", "eng", "101", "2025-2026"
+                second_result = agent.find_course_catalogs(
+                    "arizona state university", "eng"
                 )
 
+            self.assertEqual(
+                [source["url"] for source in first_result["sources"]],
+                [
+                    "https://catalog.asu.edu/courses/eng",
+                    "https://catalog.asu.edu/",
+                ],
+            )
             self.assertFalse(first_result["cached"])
             self.assertTrue(second_result["cached"])
-            self.assertEqual(first_result["sources"][0]["credits"], ["3"])
-            self.assertEqual(
-                first_result["sources"][0]["catalog_year"], "2025-2026"
+            search.text.assert_called_once_with(
+                '"Arizona State University" "ENG" course catalog courses',
+                max_results=12,
             )
-            search.text.assert_called_once()
             ddgs_factory.assert_called_once_with(timeout=6)
-            get.assert_called_once()
 
-    def test_cache_key_includes_catalog_year(self):
-        current_year_key = agent._cache_key("School", "ENG", "101", "2025-2026")
-        previous_year_key = agent._cache_key("School", "ENG", "101", "2024-2025")
+    def test_cache_key_includes_subject_and_school(self):
+        key = agent._cache_key("Arizona State University", "ENG")
 
-        self.assertNotEqual(current_year_key, previous_year_key)
-
-    def test_summarizes_matching_values_across_sources(self):
-        summary = agent.summarize_credit_values(
-            [
-                {"credits": ["3.00"], "fetch_error": None},
-                {"credits": ["3"], "fetch_error": None},
-            ]
+        self.assertEqual(
+            key, agent._cache_key("arizona state university", "eng")
         )
-
-        self.assertEqual(summary, {"3": 2})
-
-    def test_preserves_conflicting_credit_values(self):
-        summary = agent.summarize_credit_values(
-            [
-                {"credits": ["3"], "fetch_error": None},
-                {"credits": ["4"], "fetch_error": None},
-            ]
-        )
-
-        self.assertEqual(summary, {"3": 1, "4": 1})
+        self.assertNotEqual(key, agent._cache_key("Arizona State University", "MAT"))
+        self.assertNotEqual(key, agent._cache_key("Yavapai College", "ENG"))
 
 
 if __name__ == "__main__":

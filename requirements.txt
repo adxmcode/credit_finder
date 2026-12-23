@@ -1,4 +1,2 @@
-beautifulsoup4
 ddgs
-requests
 streamlit
